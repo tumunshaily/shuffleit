@@ -231,8 +231,15 @@ function SpinningWheel() {
     if(isAnim||names.length<2) return;
     const wIdx=Math.floor(Math.random()*names.length);
     const seg=(2*Math.PI)/names.length;
-    const extra=5+Math.random()*3;
-    const target=rotation+extra*2*Math.PI-wIdx*seg-seg/2-Math.PI/2;
+    // Compute the exact canvas angle where segment wIdx's midpoint must sit:
+    // the pointer is at the top of the circle = -π/2 in canvas coords.
+    const pointerAngle = -Math.PI/2;
+    const targetAngle = pointerAngle - wIdx*seg - seg/2;
+    // Find the smallest *positive* rotation from current position to reach targetAngle
+    const remaining = ((targetAngle - rotation) % (2*Math.PI) + 2*Math.PI) % (2*Math.PI);
+    // Add a whole-number of extra full spins so the wheel looks lively
+    const extra = 5 + Math.floor(Math.random()*4); // integer: 5-8 full rotations
+    const target = rotation + remaining + extra * 2*Math.PI;
     const delta=target-rotation, dur=4000+Math.random()*1000;
     const startT=performance.now(), startR=rotation;
     setIsAnim(true); setSpinning(true); setSelected(null); lastTickRef.current=0;
@@ -689,6 +696,64 @@ function ThemeToggle() {
   );
 }
 
+// ── Relative time helper ──
+function relTime(ts) {
+  const s = Math.floor((Date.now() - ts) / 1000);
+  if (s < 10) return "just now";
+  if (s < 60) return `${s}s ago`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ago`;
+  const d = Math.floor(h / 24);
+  return d === 1 ? "yesterday" : `${d}d ago`;
+}
+
+// ── PickHistory ──
+function PickHistory() {
+  const { history, clearHistory, mode } = useApp();
+  const [tick, setTick] = useState(0);
+
+  // Refresh relative timestamps every 30s
+  useEffect(() => {
+    const iv = setInterval(() => setTick(t => t + 1), 30000);
+    return () => clearInterval(iv);
+  }, []);
+
+  if (history.length === 0) return (
+    <div className="text-center py-6 text-gray-400 dark:text-gray-500">
+      <p className="text-3xl mb-2">📋</p>
+      <p className="text-sm">No picks yet — start spinning!</p>
+    </div>
+  );
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between mb-1">
+        <span className="text-xs text-gray-400 dark:text-gray-500">{history.length} pick{history.length !== 1 ? "s" : ""} total</span>
+        <button onClick={clearHistory} className="text-xs px-2 py-1 rounded-lg border border-red-200 dark:border-red-900 text-red-500 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950 transition-all">🗑️ Clear</button>
+      </div>
+      <div className="max-h-52 overflow-y-auto pr-1 space-y-1 custom-scrollbar">
+        {history.map((entry, i) => {
+          const modeInfo = MODES.find(m => m.id === entry.mode);
+          const isLatest = i === 0;
+          return (
+            <div key={entry.id} className={`flex items-center gap-2.5 px-3 py-2 rounded-lg transition-all ${isLatest ? "bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800" : "bg-gray-50 dark:bg-gray-800/50"}`}
+              style={{ animation: isLatest ? "fadeIn 0.3s ease-out" : "none" }}>
+              <span className="text-base flex-shrink-0" title={modeInfo?.label}>{modeInfo?.icon ?? "🎯"}</span>
+              <div className="flex-1 min-w-0">
+                <p className={`text-sm font-semibold truncate ${isLatest ? "text-indigo-700 dark:text-indigo-300" : "text-gray-700 dark:text-gray-300"}`}>{entry.name}</p>
+                <p className="text-xs text-gray-400 dark:text-gray-500">{relTime(entry.timestamp)}</p>
+              </div>
+              {isLatest && <span className="text-xs bg-indigo-500 text-white px-1.5 py-0.5 rounded-full font-medium flex-shrink-0">latest</span>}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 // ── App ──
 function App() {
   const [names,setNamesRaw] = useState([]);
@@ -696,12 +761,16 @@ function App() {
   const [spinning,setSpinning] = useState(false);
   const [selected,setSelected] = useState(null);
   const [prefs,setPrefsRaw] = useState({darkMode:false,soundEnabled:true,removeAfterPick:false});
+  const [history,setHistoryRaw] = useState([]);
   const initialized = useRef(false);
+  const modeRef = useRef(mode);
+  useEffect(() => { modeRef.current = mode; }, [mode]);
 
   // Load from localStorage on mount
   useEffect(()=>{
     try { const s=localStorage.getItem("shuffle-pick-names"); if(s) setNamesRaw(JSON.parse(s)); } catch{}
     try { const s=localStorage.getItem("shuffle-pick-prefs"); if(s) setPrefsRaw(JSON.parse(s)); } catch{}
+    try { const s=localStorage.getItem("shuffle-pick-history"); if(s) setHistoryRaw(JSON.parse(s)); } catch{}
     initialized.current=true;
   },[]);
 
@@ -720,6 +789,18 @@ function App() {
       return next;
     });
   },[]);
+  const addToHistory = useCallback((name) => {
+    setHistoryRaw(prev => {
+      const entry = { id: genId(), name, mode: modeRef.current, timestamp: Date.now() };
+      const next = [entry, ...prev].slice(0, 100); // keep last 100 picks
+      try { localStorage.setItem("shuffle-pick-history", JSON.stringify(next)); } catch {}
+      return next;
+    });
+  }, []);
+  const clearHistory = useCallback(() => {
+    setHistoryRaw([]);
+    try { localStorage.removeItem("shuffle-pick-history"); } catch {}
+  }, []);
 
   // Handle remove after pick
   useEffect(()=>{
@@ -728,8 +809,13 @@ function App() {
     }
   },[selected,prefs.removeAfterPick]);
 
+  // Record pick to history whenever a selection is made
+  useEffect(() => {
+    if (selected) addToHistory(selected);
+  }, [selected]);
+
   // Sidebar is always visible in the static layout
-  const ctx = {names,setNames,mode,setMode,spinning,setSpinning,selected,setSelected,prefs,setPrefs};
+  const ctx = {names,setNames,mode,setMode,spinning,setSpinning,selected,setSelected,prefs,setPrefs,history,clearHistory};
 
   return (
     <AppCtx.Provider value={ctx}>
@@ -764,6 +850,10 @@ function App() {
               <section>
                 <h2 className="text-sm font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-3">Settings</h2>
                 <SettingsBar/>
+              </section>
+              <section>
+                <h2 className="text-sm font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-3">Pick History</h2>
+                <PickHistory/>
               </section>
             </div>
           </aside>
