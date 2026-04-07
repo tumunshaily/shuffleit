@@ -1,0 +1,798 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Shuffle Pick — Random Name Selector</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.26.2/babel.min.js"></script>
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+tailwind.config = {
+  darkMode: 'class',
+  theme: { extend: {} }
+}
+</script>
+<style>
+.custom-scrollbar::-webkit-scrollbar { width: 6px; }
+.custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
+.custom-scrollbar::-webkit-scrollbar-thumb { background: #d1d5db; border-radius: 9999px; }
+.dark .custom-scrollbar::-webkit-scrollbar-thumb { background: #4b5563; }
+body { transition: background-color 0.3s ease, color 0.3s ease; margin: 0; }
+/* (removed unused no-scrollbar styles) */
+@keyframes pulse-glow {
+  0%, 100% { box-shadow: 0 0 5px rgba(139, 92, 246, 0.5); }
+  50% { box-shadow: 0 0 20px rgba(139, 92, 246, 0.8), 0 0 40px rgba(139, 92, 246, 0.4); }
+}
+.animate-pulse-glow { animation: pulse-glow 2s ease-in-out infinite; }
+</style>
+</head>
+<body class="bg-gray-50 dark:bg-gray-950 text-gray-900 dark:text-gray-100 min-h-screen antialiased">
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef, useCallback, createContext, useContext } = React;
+
+// ── Constants ──
+const SEGMENT_COLORS = [
+  "#6366f1","#ec4899","#f59e0b","#10b981","#3b82f6",
+  "#ef4444","#8b5cf6","#14b8a6","#f97316","#06b6d4","#84cc16","#e879f9"
+];
+const MODES = [
+  { id:"wheel", label:"Spinning Wheel", icon:"🎡", desc:"Classic wheel spin" },
+  { id:"cards", label:"Card Shuffle", icon:"🃏", desc:"Cards flip dramatically" },
+  { id:"dice",  label:"Dice Roll", icon:"🎲", desc:"Animated dice roll" },
+  { id:"slot",  label:"Slot Machine", icon:"🎰", desc:"Vegas-style reels" },
+  { id:"simple",label:"Quick Pick", icon:"⚡", desc:"Fast random pick" },
+  { id:"magic8ball", label:"Magic 8-Ball", icon:"🎱", desc:"Shake the ball" },
+  { id:"rocket",label:"Rocket Launch", icon:"🚀", desc:"Countdown & blast off" }
+];
+
+// ── Sound helpers ──
+let audioCtx = null;
+function getCtx() { if(!audioCtx) audioCtx = new AudioContext(); return audioCtx; }
+function playTick() {
+  try { const c=getCtx(), o=c.createOscillator(), g=c.createGain(); o.connect(g); g.connect(c.destination); o.frequency.value=800; o.type="sine"; g.gain.setValueAtTime(0.1,c.currentTime); g.gain.exponentialRampToValueAtTime(0.001,c.currentTime+0.05); o.start(c.currentTime); o.stop(c.currentTime+0.05); } catch(e){}
+}
+function playWin() {
+  try { const c=getCtx(); [523,659,784,1047].forEach((f,i)=>{ const o=c.createOscillator(), g=c.createGain(); o.connect(g); g.connect(c.destination); o.frequency.value=f; o.type="triangle"; const s=c.currentTime+i*0.12; g.gain.setValueAtTime(0.15,s); g.gain.exponentialRampToValueAtTime(0.001,s+0.3); o.start(s); o.stop(s+0.3); }); } catch(e){}
+}
+function playWhoosh() {
+  try { const c=getCtx(), o=c.createOscillator(), g=c.createGain(); o.connect(g); g.connect(c.destination); o.type="sawtooth"; o.frequency.setValueAtTime(300,c.currentTime); o.frequency.exponentialRampToValueAtTime(100,c.currentTime+0.2); g.gain.setValueAtTime(0.08,c.currentTime); g.gain.exponentialRampToValueAtTime(0.001,c.currentTime+0.2); o.start(c.currentTime); o.stop(c.currentTime+0.2); } catch(e){}
+}
+function playBeep() {
+  try { const c=getCtx(), o=c.createOscillator(), g=c.createGain(); o.connect(g); g.connect(c.destination); o.frequency.value=440; o.type="square"; g.gain.setValueAtTime(0.1,c.currentTime); g.gain.exponentialRampToValueAtTime(0.001,c.currentTime+0.15); o.start(c.currentTime); o.stop(c.currentTime+0.15); } catch(e){}
+}
+function genId() { return Date.now()+"-"+Math.random().toString(36).slice(2,9); }
+
+// ── Context for global state ──
+const AppCtx = createContext(null);
+function useApp() { return useContext(AppCtx); }
+
+// ── NameInput ──
+function NameInput() {
+  const {names,setNames} = useApp();
+  const [input,setInput] = useState("");
+  const [showBulk,setShowBulk] = useState(false);
+  const [bulkInput,setBulkInput] = useState("");
+  const add = () => { const n=input.trim(); if(n){ setNames(p=>[...p,{id:genId(),name:n}]); setInput(""); } };
+  const bulkAdd = () => {
+    const items = bulkInput.split(/[,\n]+/).map(s=>s.trim()).filter(Boolean);
+    setNames(p=>[...p,...items.map(name=>({id:genId(),name}))]);
+    setBulkInput(""); setShowBulk(false);
+  };
+  return (
+    <div className="space-y-3">
+      <div className="flex gap-2">
+        <input type="text" value={input} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();add();}}}
+          placeholder="Enter a name..." className="flex-1 px-4 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 placeholder-gray-400 dark:placeholder-gray-500 transition-all"/>
+        <button onClick={add} disabled={!input.trim()} className="px-5 py-2.5 rounded-xl bg-indigo-600 text-white font-medium hover:bg-indigo-700 active:scale-95 transition-all disabled:opacity-40 disabled:cursor-not-allowed">Add</button>
+      </div>
+      <div className="flex gap-2 flex-wrap">
+        <button onClick={()=>setShowBulk(!showBulk)} className="text-sm px-3 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800 transition-all">{showBulk?"Close bulk":"📋 Paste multiple"}</button>
+        {names.length>0 && <button onClick={()=>setNames([])} className="text-sm px-3 py-1.5 rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950 transition-all">🗑️ Clear all</button>}
+        <span className="text-sm text-gray-400 dark:text-gray-500 self-center ml-auto">{names.length} name{names.length!==1?"s":""}</span>
+      </div>
+      {showBulk && (
+        <div>
+          <textarea value={bulkInput} onChange={e=>setBulkInput(e.target.value)} placeholder="Paste names here (comma or newline separated)..." rows={3}
+            className="w-full px-4 py-3 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 placeholder-gray-400 dark:placeholder-gray-500 resize-none transition-all"/>
+          <button onClick={bulkAdd} disabled={!bulkInput.trim()} className="mt-2 px-4 py-2 rounded-xl bg-emerald-600 text-white font-medium hover:bg-emerald-700 active:scale-95 transition-all disabled:opacity-40 disabled:cursor-not-allowed">Add all names</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── NameList ──
+function NameList() {
+  const {names,setNames} = useApp();
+  const [editId,setEditId] = useState(null);
+  const [editVal,setEditVal] = useState("");
+  const startEdit = (id,name) => { setEditId(id); setEditVal(name); };
+  const saveEdit = (id) => { const t=editVal.trim(); if(t) setNames(p=>p.map(n=>n.id===id?{...n,name:t}:n)); setEditId(null); };
+  const del = (id) => setNames(p=>p.filter(n=>n.id!==id));
+  if(names.length===0) return <div className="text-center py-8 text-gray-400 dark:text-gray-500"><p className="text-4xl mb-2">👥</p><p>No names yet — add some above!</p></div>;
+  return (
+    <div className="max-h-64 overflow-y-auto pr-1 space-y-1.5 custom-scrollbar">
+      {names.map((entry,idx)=>(
+        <div key={entry.id} className="flex items-center gap-2 px-3 py-2 rounded-lg bg-gray-50 dark:bg-gray-800/50 group" style={{animation:"fadeIn 0.2s ease-out"}}>
+          <span className="w-3 h-3 rounded-full flex-shrink-0" style={{backgroundColor:SEGMENT_COLORS[idx%SEGMENT_COLORS.length]}}/>
+          {editId===entry.id ? (
+            <input autoFocus value={editVal} onChange={e=>setEditVal(e.target.value)} onBlur={()=>saveEdit(entry.id)} onKeyDown={e=>{if(e.key==="Enter")saveEdit(entry.id);if(e.key==="Escape")setEditId(null);}}
+              className="flex-1 px-2 py-0.5 rounded border border-indigo-400 bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 focus:outline-none text-sm"/>
+          ) : (
+            <span className="flex-1 text-sm text-gray-700 dark:text-gray-300 truncate" onDoubleClick={()=>startEdit(entry.id,entry.name)}>{entry.name}</span>
+          )}
+          <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+            <button onClick={()=>startEdit(entry.id,entry.name)} className="p-1 rounded hover:bg-gray-200 dark:hover:bg-gray-700 text-xs" title="Edit">✏️</button>
+            <button onClick={()=>del(entry.id)} className="p-1 rounded hover:bg-red-100 dark:hover:bg-red-900/30 text-xs" title="Delete">✕</button>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ── ModeSelector (navbar pills) ──
+function ModeSelector() {
+  const {mode,setMode,spinning} = useApp();
+  return (
+    <div className="flex gap-1.5 overflow-x-auto py-1 px-1" style={{scrollbarWidth:"none",msOverflowStyle:"none",WebkitOverflowScrolling:"touch"}}>
+      {MODES.map(m=>{
+        const active = mode===m.id;
+        return (
+          <button key={m.id} onClick={()=>!spinning&&setMode(m.id)} disabled={spinning}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm font-medium whitespace-nowrap transition-all flex-shrink-0 ${active?"bg-indigo-600 text-white shadow-md":"bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700"} ${spinning?"opacity-60 cursor-not-allowed":"cursor-pointer"}`}>
+            <span className="text-base">{m.icon}</span>
+            <span className="hidden sm:inline">{m.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+// ── SettingsBar ──
+function SettingsBar() {
+  const {prefs,setPrefs} = useApp();
+  const Toggle = ({on,onToggle,label}) => (
+    <label className="flex items-center gap-2 cursor-pointer select-none">
+      <div onClick={onToggle} className={`relative w-10 h-6 rounded-full transition-colors cursor-pointer ${on?"bg-indigo-500":"bg-gray-300 dark:bg-gray-600"}`}>
+        <div className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${on?"translate-x-4":"translate-x-0.5"}`}/>
+      </div>
+      <span className="text-gray-600 dark:text-gray-400 text-sm">{label}</span>
+    </label>
+  );
+  return (
+    <div className="flex flex-wrap gap-4 items-center">
+      <Toggle on={prefs.soundEnabled} onToggle={()=>setPrefs(p=>({...p,soundEnabled:!p.soundEnabled}))} label={prefs.soundEnabled?"🔊 Sound on":"🔇 Sound off"}/>
+      <Toggle on={prefs.removeAfterPick} onToggle={()=>setPrefs(p=>({...p,removeAfterPick:!p.removeAfterPick}))} label="Remove after pick"/>
+    </div>
+  );
+}
+
+// ── ResultDisplay ──
+function ResultDisplay() {
+  const {selected,setSelected,names,setNames,prefs} = useApp();
+  const removeSelected = () => {
+    if(!selected) return;
+    setNames(p=>{ const i=p.findIndex(n=>n.name===selected); return i>=0?p.filter((_,j)=>j!==i):p; });
+    setSelected(null);
+  };
+  if(!selected) return null;
+  return (
+    <div className="bg-gradient-to-r from-indigo-500 via-purple-500 to-pink-500 rounded-2xl p-5 text-white text-center shadow-xl" style={{animation:"bounceIn 0.4s ease-out"}}>
+      <div className="text-sm opacity-80 mb-1">Selected</div>
+      <div className="text-3xl font-black tracking-tight">{selected}</div>
+      <div className="flex gap-3 justify-center mt-3">
+        {!prefs.removeAfterPick && <button onClick={removeSelected} className="text-sm px-3 py-1 rounded-lg bg-white/20 hover:bg-white/30 transition-colors">Remove from list</button>}
+        <button onClick={()=>setSelected(null)} className="text-sm px-3 py-1 rounded-lg bg-white/20 hover:bg-white/30 transition-colors">Dismiss</button>
+      </div>
+    </div>
+  );
+}
+
+// ── SpinningWheel ──
+function SpinningWheel() {
+  const {names,setSpinning,setSelected,prefs} = useApp();
+  const canvasRef = useRef(null);
+  const [rotation,setRotation] = useState(0);
+  const [isAnim,setIsAnim] = useState(false);
+  const animRef = useRef(0);
+  const lastTickRef = useRef(0);
+  const size=450, center=size/2, radius=center-10;
+
+  const draw = useCallback((angle)=>{
+    const canvas=canvasRef.current; if(!canvas||names.length===0) return;
+    const ctx=canvas.getContext("2d"); if(!ctx) return;
+    const dpr=window.devicePixelRatio||1;
+    canvas.width=size*dpr; canvas.height=size*dpr; ctx.scale(dpr,dpr);
+    ctx.clearRect(0,0,size,size);
+    const seg=(2*Math.PI)/names.length;
+    names.forEach((e,i)=>{
+      const s=angle+i*seg, en=s+seg;
+      ctx.beginPath(); ctx.moveTo(center,center); ctx.arc(center,center,radius,s,en); ctx.closePath();
+      ctx.fillStyle=SEGMENT_COLORS[i%SEGMENT_COLORS.length]; ctx.fill();
+      ctx.strokeStyle="rgba(255,255,255,0.3)"; ctx.lineWidth=2; ctx.stroke();
+      ctx.save(); ctx.translate(center,center); ctx.rotate(s+seg/2);
+      ctx.fillStyle="#fff"; ctx.font=`bold ${Math.min(18,200/names.length)}px system-ui,sans-serif`;
+      ctx.textAlign="right"; ctx.textBaseline="middle";
+      const l=e.name.length>12?e.name.slice(0,11)+"…":e.name;
+      ctx.fillText(l,radius-15,0); ctx.restore();
+    });
+    ctx.beginPath(); ctx.arc(center,center,30,0,2*Math.PI); ctx.fillStyle="#1e1b4b"; ctx.fill(); ctx.strokeStyle="#fff"; ctx.lineWidth=3; ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(center-15,5); ctx.lineTo(center+15,5); ctx.lineTo(center,32); ctx.closePath(); ctx.fillStyle="#ef4444"; ctx.fill(); ctx.strokeStyle="#fff"; ctx.lineWidth=2; ctx.stroke();
+  },[names,size,center,radius]);
+
+  useEffect(()=>{draw(rotation);},[names,rotation,draw]);
+
+  const spin = () => {
+    if(isAnim||names.length<2) return;
+    const wIdx=Math.floor(Math.random()*names.length);
+    const seg=(2*Math.PI)/names.length;
+    const extra=5+Math.random()*3;
+    const target=rotation+extra*2*Math.PI-wIdx*seg-seg/2-Math.PI/2;
+    const delta=target-rotation, dur=4000+Math.random()*1000;
+    const startT=performance.now(), startR=rotation;
+    setIsAnim(true); setSpinning(true); setSelected(null); lastTickRef.current=0;
+
+    const anim=(now)=>{
+      const el=now-startT, p=Math.min(el/dur,1), e=1-Math.pow(1-p,3);
+      const cur=startR+delta*e;
+      if(prefs.soundEnabled){
+        const si=Math.floor((((-cur-Math.PI/2)%(2*Math.PI))+4*Math.PI)/seg)%names.length;
+        if(si!==lastTickRef.current&&p<0.95){playTick();lastTickRef.current=si;}
+      }
+      setRotation(cur); draw(cur);
+      if(p<1) animRef.current=requestAnimationFrame(anim);
+      else { setIsAnim(false); setSpinning(false); setSelected(names[wIdx].name); if(prefs.soundEnabled)playWin(); }
+    };
+    animRef.current=requestAnimationFrame(anim);
+  };
+  useEffect(()=>()=>cancelAnimationFrame(animRef.current),[]);
+
+  return (
+    <div className="flex flex-col items-center gap-4">
+      <div className="relative">
+        <canvas ref={canvasRef} style={{width:size,height:size}} className="rounded-full shadow-2xl"/>
+        {isAnim && <div className="absolute inset-0 rounded-full animate-pulse-glow pointer-events-none"/>}
+      </div>
+      <button onClick={spin} disabled={isAnim||names.length<2} className="px-8 py-3 rounded-2xl bg-gradient-to-r from-indigo-600 to-purple-600 text-white font-bold text-lg shadow-lg hover:shadow-xl disabled:opacity-40 disabled:cursor-not-allowed transition-all hover:scale-105 active:scale-95">
+        {isAnim?"Spinning...":"🎡 SPIN!"}
+      </button>
+    </div>
+  );
+}
+
+// ── CardShuffle ──
+function CardShuffle() {
+  const {names,setSpinning,setSelected,prefs} = useApp();
+  const [phase,setPhase] = useState("idle");
+  const [wIdx,setWIdx] = useState(null);
+  const [positions,setPositions] = useState([]);
+
+  const shuffle = () => {
+    if(names.length<2) return;
+    setPhase("shuffling"); setSpinning(true); setSelected(null); setWIdx(null);
+    if(prefs.soundEnabled) playWhoosh();
+    let c=0;
+    const iv=setInterval(()=>{
+      setPositions(names.map(()=>(Math.random()-0.5)*200)); c++;
+      if(prefs.soundEnabled&&c%3===0)playWhoosh();
+      if(c>=12){
+        clearInterval(iv);
+        const idx=Math.floor(Math.random()*names.length);
+        setWIdx(idx); setPositions(names.map(()=>0)); setPhase("revealing");
+        setTimeout(()=>{ setPhase("done"); setSpinning(false); setSelected(names[idx].name); if(prefs.soundEnabled)playWin(); },800);
+      }
+    },150);
+  };
+
+  return (
+    <div className="flex flex-col items-center gap-6">
+      <div className="relative w-full max-w-2xl h-[28rem] flex items-center justify-center">
+        {names.map((e,i)=>{
+          const isW=wIdx===i, col=SEGMENT_COLORS[i%SEGMENT_COLORS.length];
+          const x = phase==="shuffling"?(positions[i]||0):phase==="done"&&isW?0:(i-names.length/2)*36;
+          const opacity = phase==="done"&&!isW?0.3:1;
+          const scale = phase==="done"&&isW?1.2:1;
+          return (
+            <div key={e.id} className="absolute transition-all duration-300" style={{transform:`translateX(${x}px) scale(${scale})`,opacity,zIndex:isW?50:names.length-i}}>
+              <div className={`w-40 h-56 rounded-2xl shadow-lg flex items-center justify-center text-white font-bold text-lg text-center p-4 select-none ${isW&&phase==="done"?"ring-4 ring-yellow-400 shadow-2xl":""}`} style={{backgroundColor:col}}>
+                {phase==="idle"||(phase==="done"&&isW)||phase==="revealing"?e.name:"?"}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <button onClick={phase==="done"?()=>setPhase("idle"):shuffle} disabled={phase==="shuffling"||phase==="revealing"||names.length<2}
+        className="px-8 py-3 rounded-2xl bg-gradient-to-r from-pink-600 to-rose-600 text-white font-bold text-lg shadow-lg hover:shadow-xl disabled:opacity-40 disabled:cursor-not-allowed transition-all hover:scale-105 active:scale-95">
+        {phase==="shuffling"||phase==="revealing"?"Shuffling...":phase==="done"?"🔄 Again":"🃏 SHUFFLE!"}
+      </button>
+    </div>
+  );
+}
+
+// ── DiceRoll ──
+function DiceRoll() {
+  const {names,setSpinning,setSelected,prefs} = useApp();
+  const [rolling,setRolling] = useState(false);
+  const [curFace,setCurFace] = useState(0);
+  const [rX,setRX] = useState(0);
+  const [rY,setRY] = useState(0);
+  const [winner,setWinner] = useState(null);
+  const timerRef = useRef(null);
+
+  // Final rotations that show each face index (front=0, back=1, right=2, left=3, top=4, bottom=5)
+  const faceRotations = [
+    {x:0,y:0},{x:0,y:180},{x:0,y:-90},{x:0,y:90},{x:-90,y:0},{x:90,y:0}
+  ];
+
+  const roll = () => {
+    if(names.length<2||rolling) return;
+    setRolling(true); setSpinning(true); setSelected(null); setWinner(null);
+    const wIdx = Math.floor(Math.random()*names.length);
+    const faceIdx = wIdx % 6;
+    let c = 0;
+    const mx = 20 + Math.floor(Math.random()*10);
+
+    const tick = () => {
+      c++;
+      setCurFace(c % names.length);
+      setRX(p => p + 90 + Math.random()*90);
+      setRY(p => p + 90 + Math.random()*90);
+      if(prefs.soundEnabled && c%2===0) playTick();
+      if(c >= mx) {
+        // Land on the correct face with full spins for a smooth settle
+        const landing = faceRotations[faceIdx];
+        const fullSpins = 4;
+        setRX(fullSpins * 360 + landing.x);
+        setRY(fullSpins * 360 + landing.y);
+        setCurFace(wIdx);
+        setTimeout(() => {
+          setRolling(false); setSpinning(false);
+          setWinner(names[wIdx].name); setSelected(names[wIdx].name);
+          // Reset rotation to the clean landing values (no accumulated junk)
+          setRX(landing.x); setRY(landing.y);
+          if(prefs.soundEnabled) playWin();
+        }, 800);
+      } else {
+        // Gradually slow down: increase delay as c grows
+        timerRef.current = setTimeout(tick, 80 + c * 8);
+      }
+    };
+    // Reset rotation to 0 before starting
+    setRX(0); setRY(0);
+    // Small delay so the reset applies before animation starts
+    requestAnimationFrame(() => {
+      timerRef.current = setTimeout(tick, 80);
+    });
+  };
+
+  useEffect(() => () => clearTimeout(timerRef.current), []);
+
+  const faces = names.slice(0,6);
+  while(faces.length < 6) faces.push(names[faces.length % names.length]);
+  const transforms = [
+    "translateZ(90px)",
+    "rotateY(180deg) translateZ(90px)",
+    "rotateY(90deg) translateZ(90px)",
+    "rotateY(-90deg) translateZ(90px)",
+    "rotateX(90deg) translateZ(90px)",
+    "rotateX(-90deg) translateZ(90px)"
+  ];
+
+  return (
+    <div className="flex flex-col items-center gap-6">
+      <div style={{perspective:"800px",width:180,height:180}}>
+        <div style={{width:"100%",height:"100%",position:"relative",transformStyle:"preserve-3d",transform:`rotateX(${rX}deg) rotateY(${rY}deg)`,transition:rolling?"transform 0.15s linear":"transform 0.8s cubic-bezier(0.2,0.8,0.3,1)"}}>
+          {faces.map((e,i) => (
+            <div key={i} className="absolute inset-0 flex items-center justify-center rounded-2xl text-white font-bold text-base text-center p-4 border-2 border-white/20"
+              style={{transform:transforms[i],backgroundColor:SEGMENT_COLORS[i%SEGMENT_COLORS.length],backfaceVisibility:"hidden"}}>{e.name}</div>
+          ))}
+        </div>
+      </div>
+      {winner && !rolling && <div className="text-2xl font-bold text-indigo-600 dark:text-indigo-400">🎲 {winner}</div>}
+      {rolling && <div className="text-lg font-medium text-gray-500 dark:text-gray-400">{names[curFace]?.name}</div>}
+      <button onClick={roll} disabled={rolling||names.length<2} className="px-8 py-3 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-600 text-white font-bold text-lg shadow-lg hover:shadow-xl disabled:opacity-40 disabled:cursor-not-allowed transition-all hover:scale-105 active:scale-95">
+        {rolling?"Rolling...":"🎲 ROLL!"}
+      </button>
+    </div>
+  );
+}
+
+// ── SlotMachine ──
+function SlotReel({names,targetIdx,spinning,delay,onStop}) {
+  const [offset,setOffset] = useState(0);
+  const animRef = useRef(0);
+  const itemH=64;
+  // Container is h-56 = 224px. Center the target item on the highlight bar:
+  const centerOffset = (224 - itemH) / 2;
+
+  useEffect(()=>{
+    if(!spinning) return;
+    const totalItems=names.length;
+    const cycleH = totalItems * itemH;
+    // Scroll forward several full cycles then land on targetIdx
+    const fullCycles = 4;
+    const finalOffset = fullCycles * cycleH + targetIdx * itemH;
+    const startOffset = offset;
+    let delta = finalOffset - (startOffset % cycleH);
+    if (delta < cycleH * 2) delta += cycleH * 3; // ensure enough spins
+    const duration=2000+delay;
+    const startTime=performance.now()+delay*0.5;
+
+    const anim=(now)=>{
+      const el=now-startTime;
+      if(el<0){animRef.current=requestAnimationFrame(anim);return;}
+      const p=Math.min(el/duration,1), e=1-Math.pow(1-p,3);
+      setOffset(startOffset+delta*e);
+      if(p<1) animRef.current=requestAnimationFrame(anim);
+      else { setOffset(startOffset+delta); onStop?.(); }
+    };
+    animRef.current=requestAnimationFrame(anim);
+    return ()=>cancelAnimationFrame(animRef.current);
+  },[spinning]);
+
+  const display = Array.from({length:10},()=>names).flat();
+  return (
+    <div className="h-56 w-36 overflow-hidden relative rounded-xl bg-gray-900/80 border-2 border-gray-600">
+      <div className="absolute inset-x-0 top-0 h-16 bg-gradient-to-b from-gray-900 to-transparent z-10 pointer-events-none"/>
+      <div className="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-gray-900 to-transparent z-10 pointer-events-none"/>
+      <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-16 border-y-2 border-yellow-400/60 bg-yellow-400/10 z-10 pointer-events-none"/>
+      <div style={{transform:`translateY(${-(offset%(names.length*itemH))+centerOffset}px)`}}>
+        {display.map((e,i)=>(
+          <div key={i} className="flex items-center justify-center font-bold text-sm px-2 text-center" style={{height:itemH,color:SEGMENT_COLORS[i%SEGMENT_COLORS.length]}}>{e.name}</div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function SlotMachine() {
+  const {names,setSpinning,setSelected,prefs} = useApp();
+  const [pulling,setPulling] = useState(false);
+  const [spinKey,setSpinKey] = useState(0);
+  const [wIdx,setWIdx] = useState(0);
+  const stopped = useRef(0);
+
+  const pull = () => {
+    if(pulling||names.length<2) return;
+    const idx=Math.floor(Math.random()*names.length);
+    setWIdx(idx); setPulling(true); setSpinning(true); setSelected(null); stopped.current=0; setSpinKey(k=>k+1);
+    if(prefs.soundEnabled) playTick();
+  };
+  const handleStop = useCallback(()=>{
+    stopped.current++;
+    if(prefs.soundEnabled) playTick();
+    if(stopped.current>=3){ setPulling(false); setSpinning(false); setSelected(names[wIdx]?.name); if(prefs.soundEnabled) playWin(); }
+  },[names,wIdx,prefs.soundEnabled]);
+
+  return (
+    <div className="flex flex-col items-center gap-6">
+      <div className="bg-gradient-to-b from-gray-800 to-gray-900 rounded-2xl p-6 shadow-2xl border border-gray-700">
+        <div className="text-center text-yellow-400 font-bold text-lg mb-4 tracking-wider">★ SHUFFLE SLOTS ★</div>
+        {/* ALL THREE REELS land on the SAME winner */}
+        <div className="flex gap-3" key={spinKey}>
+          <SlotReel names={names} targetIdx={wIdx} spinning={pulling} delay={0} onStop={handleStop}/>
+          <SlotReel names={names} targetIdx={wIdx} spinning={pulling} delay={500} onStop={handleStop}/>
+          <SlotReel names={names} targetIdx={wIdx} spinning={pulling} delay={1000} onStop={handleStop}/>
+        </div>
+      </div>
+      <button onClick={pull} disabled={pulling||names.length<2} className="px-8 py-3 rounded-2xl bg-gradient-to-r from-yellow-500 to-amber-600 text-gray-900 font-bold text-lg shadow-lg hover:shadow-xl disabled:opacity-40 disabled:cursor-not-allowed transition-all hover:scale-105 active:scale-95">
+        {pulling?"Spinning...":"🎰 PULL!"}
+      </button>
+    </div>
+  );
+}
+
+// ── RandomPicker (Quick Pick) ──
+function RandomPicker() {
+  const {names,setSpinning,setSelected,prefs} = useApp();
+  const [cycling,setCycling] = useState(false);
+  const [curIdx,setCurIdx] = useState(0);
+  const [winner,setWinner] = useState(null);
+
+  const pick = () => {
+    if(cycling||names.length<2) return;
+    setCycling(true); setSpinning(true); setSelected(null); setWinner(null);
+    const wIdx=Math.floor(Math.random()*names.length);
+    let c=0; const mx=25+Math.floor(Math.random()*10);
+    const iv=setInterval(()=>{
+      c++; setCurIdx(c%names.length);
+      if(prefs.soundEnabled&&c%3===0) playTick();
+      if(c>=mx){ clearInterval(iv); setCurIdx(wIdx); setCycling(false); setSpinning(false); setWinner(names[wIdx].name); setSelected(names[wIdx].name); if(prefs.soundEnabled)playWin(); }
+    },50+c*3);
+  };
+
+  const displayName = winner||(cycling?names[curIdx]?.name:null);
+  return (
+    <div className="flex flex-col items-center gap-6">
+      <div className="w-80 h-52 rounded-2xl bg-gray-100 dark:bg-gray-800 border-2 border-gray-200 dark:border-gray-700 flex items-center justify-center shadow-inner overflow-hidden">
+        {displayName ? (
+          <div className="text-center px-4">
+            <span className={`font-bold ${winner?"text-4xl":"text-3xl"}`} style={{color:winner?SEGMENT_COLORS[curIdx%SEGMENT_COLORS.length]:undefined}}>{displayName}</span>
+            {winner && <div className="text-gray-500 dark:text-gray-400 text-sm mt-2">Selected!</div>}
+          </div>
+        ) : <span className="text-gray-400 dark:text-gray-500 text-lg">Press to pick...</span>}
+      </div>
+      <button onClick={pick} disabled={cycling||names.length<2} className="px-8 py-3 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 text-white font-bold text-lg shadow-lg hover:shadow-xl disabled:opacity-40 disabled:cursor-not-allowed transition-all hover:scale-105 active:scale-95">
+        {cycling?"Picking...":"⚡ PICK!"}
+      </button>
+    </div>
+  );
+}
+
+// ── Magic8Ball ──
+function Magic8Ball() {
+  const {names,setSpinning,setSelected,prefs} = useApp();
+  const [phase,setPhase] = useState("idle");
+  const [winner,setWinner] = useState(null);
+  const [shakeStyle,setShakeStyle] = useState({});
+
+  const shake = () => {
+    if(phase!=="idle"&&phase!="done") return;
+    if(names.length<2) return;
+    setPhase("shaking"); setSpinning(true); setSelected(null); setWinner(null);
+    if(prefs.soundEnabled) playWhoosh();
+    // Shake animation via style
+    let t=0;
+    const iv=setInterval(()=>{
+      t++; setShakeStyle({transform:`rotate(${(Math.random()-0.5)*30}deg) translateY(${(Math.random()-0.5)*20}px)`});
+      if(t>15){clearInterval(iv); setShakeStyle({transform:"rotate(0) translateY(0)"}); }
+    },100);
+    setTimeout(()=>{
+      setPhase("revealing");
+      const idx=Math.floor(Math.random()*names.length);
+      setWinner(names[idx].name);
+      setTimeout(()=>{ setPhase("done"); setSpinning(false); setSelected(names[idx].name); if(prefs.soundEnabled)playWin(); },1000);
+    },1500);
+  };
+
+  return (
+    <div className="flex flex-col items-center gap-6">
+      <div onClick={shake} className="cursor-pointer select-none" style={{...shakeStyle,transition:"transform 0.1s"}}>
+        <div className="w-64 h-64 rounded-full relative flex items-center justify-center shadow-2xl" style={{background:"radial-gradient(circle at 35% 35%, #444, #111, #000)"}}>
+          <div className="absolute top-5 left-10 w-24 h-14 rounded-full opacity-30" style={{background:"radial-gradient(ellipse, white, transparent)"}}/>
+          <div className="w-32 h-32 rounded-full flex items-center justify-center relative overflow-hidden" style={{background:"radial-gradient(circle, #1e1b4b, #0f0a2e)",boxShadow:"inset 0 0 20px rgba(0,0,0,0.8)"}}>
+            <svg width="90" height="80" viewBox="0 0 80 70" className="absolute opacity-20"><polygon points="40,5 75,65 5,65" fill="none" stroke="#6366f1" strokeWidth="2"/></svg>
+            <span className={`relative z-10 font-bold ${phase==="done"||phase==="revealing"?"text-blue-300 text-sm":"text-blue-400/60 text-xs"}`} style={{opacity:phase==="shaking"?0:1,transition:"opacity 0.5s"}}>
+              {phase==="done"||phase==="revealing"?winner:phase==="shaking"?"":"8"}
+            </span>
+          </div>
+        </div>
+      </div>
+      {phase==="done"&&winner&&(
+        <div className="text-center" style={{animation:"bounceIn 0.4s ease-out"}}>
+          <p className="text-2xl font-bold text-indigo-600 dark:text-indigo-400">🎱 {winner}</p>
+          <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">The ball has spoken!</p>
+        </div>
+      )}
+      <button onClick={shake} disabled={(phase!=="idle"&&phase!="done")||names.length<2} className="px-8 py-3 rounded-2xl bg-gradient-to-r from-violet-600 to-purple-700 text-white font-bold text-lg shadow-lg hover:shadow-xl disabled:opacity-40 disabled:cursor-not-allowed transition-all hover:scale-105 active:scale-95">
+        {phase==="shaking"?"Shaking...":phase==="revealing"?"Revealing...":"🎱 SHAKE!"}
+      </button>
+    </div>
+  );
+}
+
+// ── RocketLaunch ──
+function RocketLaunch() {
+  const {names,setSpinning,setSelected,prefs} = useApp();
+  const [phase,setPhase] = useState("idle");
+  const [countdown,setCountdown] = useState(3);
+  const [winner,setWinner] = useState(null);
+  // Use a ref so timeout callbacks always see the latest winner
+  const winnerRef = useRef(null);
+  // Separate timer refs per phase to avoid cross-cancellation
+  const countdownTimer = useRef(null);
+  const launchTimer = useRef(null);
+  const explodeTimer = useRef(null);
+
+  const launch = () => {
+    if(phase!=="idle"&&phase!=="done") return;
+    if(names.length<2) return;
+    const idx=Math.floor(Math.random()*names.length);
+    const picked = names[idx].name;
+    winnerRef.current = picked;
+    setWinner(picked); setPhase("countdown"); setCountdown(3); setSpinning(true); setSelected(null);
+    if(prefs.soundEnabled) playBeep();
+  };
+
+  // Effect 1: countdown ticks (3→2→1→0→launch)
+  useEffect(()=>{
+    if(phase!=="countdown") return;
+    if(countdown>0){
+      countdownTimer.current=setTimeout(()=>{ setCountdown(n=>n-1); if(prefs.soundEnabled)playBeep(); },800);
+    } else {
+      if(prefs.soundEnabled) playWhoosh();
+      setPhase("launching");
+    }
+    return ()=>clearTimeout(countdownTimer.current);
+  },[phase,countdown]);
+
+  // Effect 2: launching → explode
+  useEffect(()=>{
+    if(phase!=="launching") return;
+    launchTimer.current=setTimeout(()=>{ setPhase("explode"); },1500);
+    return ()=>clearTimeout(launchTimer.current);
+  },[phase]);
+
+  // Effect 3: explode → done
+  useEffect(()=>{
+    if(phase!=="explode") return;
+    explodeTimer.current=setTimeout(()=>{
+      setPhase("done"); setSpinning(false); setSelected(winnerRef.current); if(prefs.soundEnabled)playWin();
+    },1200);
+    return ()=>clearTimeout(explodeTimer.current);
+  },[phase]);
+
+  const particles = Array.from({length:20},(_,i)=>({angle:(i/20)*Math.PI*2,delay:Math.random()*0.3}));
+  const colors=["#f59e0b","#ef4444","#8b5cf6","#10b981","#ec4899"];
+
+  return (
+    <div className="flex flex-col items-center gap-6">
+      <div className="relative w-80 h-80 flex items-center justify-center overflow-hidden">
+        {phase==="countdown"&&(
+          <div className="absolute text-8xl font-black text-indigo-500 dark:text-indigo-400" style={{animation:"bounceIn 0.3s ease-out"}} key={countdown}>{countdown||"GO!"}</div>
+        )}
+        {(phase==="idle"||phase==="countdown")&&(
+          <div className="absolute text-7xl select-none" style={{bottom:50,animation:phase==="countdown"?"shake 0.5s ease-in-out infinite":"none"}}>🚀</div>
+        )}
+        {phase==="launching"&&(
+          <div className="absolute text-7xl" style={{animation:"rocketUp 1.5s ease-in forwards",bottom:50}}>🚀</div>
+        )}
+        {phase==="explode"&&(
+          <div className="relative flex items-center justify-center">
+            {particles.map((p,i)=>{
+              const d=60+Math.random()*80, x=Math.cos(p.angle)*d, y=Math.sin(p.angle)*d;
+              return <div key={i} className="absolute rounded-full" style={{width:4+Math.random()*6,height:4+Math.random()*6,backgroundColor:colors[i%5],animation:`particleFly 0.8s ${p.delay}s ease-out forwards`,["--px"]:x+"px",["--py"]:y+"px"}}/>;
+            })}
+            <span className="text-3xl font-black text-transparent bg-clip-text bg-gradient-to-r from-amber-400 via-pink-500 to-purple-500" style={{animation:"bounceIn 0.5s 0.2s ease-out both"}}>{winner}</span>
+          </div>
+        )}
+        {phase==="done"&&winner&&(
+          <div className="text-center" style={{animation:"bounceIn 0.4s ease-out"}}>
+            <div className="text-4xl mb-2">🌟</div>
+            <div className="text-2xl font-bold text-indigo-600 dark:text-indigo-400">{winner}</div>
+            <div className="text-sm text-gray-500 dark:text-gray-400 mt-1">has been chosen!</div>
+          </div>
+        )}
+        {(phase==="idle"||phase==="countdown")&&<div className="absolute bottom-8 w-48 h-1 bg-gray-300 dark:bg-gray-600 rounded-full"/>}
+      </div>
+      <button onClick={launch} disabled={(phase!=="idle"&&phase!="done")||names.length<2} className="px-8 py-3 rounded-2xl bg-gradient-to-r from-red-500 to-orange-600 text-white font-bold text-lg shadow-lg hover:shadow-xl disabled:opacity-40 disabled:cursor-not-allowed transition-all hover:scale-105 active:scale-95">
+        {phase==="countdown"?"Counting down...":phase==="launching"?"Liftoff!":phase==="explode"?"...":"🚀 LAUNCH!"}
+      </button>
+    </div>
+  );
+}
+
+// ── ShuffleArena ──
+function ShuffleArena() {
+  const {mode,names} = useApp();
+  if(names.length<2) return <div className="flex items-center justify-center h-full text-center"><div><p className="text-5xl mb-4">🎯</p><p className="text-gray-500 dark:text-gray-400 text-lg">Add at least 2 names to get started!</p></div></div>;
+  const map = {wheel:<SpinningWheel/>,cards:<CardShuffle/>,dice:<DiceRoll/>,slot:<SlotMachine/>,simple:<RandomPicker/>,magic8ball:<Magic8Ball/>,rocket:<RocketLaunch/>};
+  return <div className="flex items-center justify-center w-full">{map[mode]||<RandomPicker/>}</div>;
+}
+
+// ── ThemeToggle ──
+function ThemeToggle() {
+  const {prefs,setPrefs} = useApp();
+  useEffect(()=>{
+    if(prefs.darkMode) document.documentElement.classList.add("dark");
+    else document.documentElement.classList.remove("dark");
+  },[prefs.darkMode]);
+  return (
+    <button onClick={()=>setPrefs(p=>({...p,darkMode:!p.darkMode}))} className="p-2 rounded-xl bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-xl transition-colors hover:bg-gray-200 dark:hover:bg-gray-700 hover:scale-110 active:scale-90" title={prefs.darkMode?"Light mode":"Dark mode"}>
+      {prefs.darkMode?"☀️":"🌙"}
+    </button>
+  );
+}
+
+// ── App ──
+function App() {
+  const [names,setNamesRaw] = useState([]);
+  const [mode,setMode] = useState("wheel");
+  const [spinning,setSpinning] = useState(false);
+  const [selected,setSelected] = useState(null);
+  const [prefs,setPrefsRaw] = useState({darkMode:false,soundEnabled:true,removeAfterPick:false});
+  const initialized = useRef(false);
+
+  // Load from localStorage on mount
+  useEffect(()=>{
+    try { const s=localStorage.getItem("shuffle-pick-names"); if(s) setNamesRaw(JSON.parse(s)); } catch{}
+    try { const s=localStorage.getItem("shuffle-pick-prefs"); if(s) setPrefsRaw(JSON.parse(s)); } catch{}
+    initialized.current=true;
+  },[]);
+
+  // Persist to localStorage
+  const setNames = useCallback((v)=>{
+    setNamesRaw(prev=>{
+      const next = typeof v==="function"?v(prev):v;
+      try{localStorage.setItem("shuffle-pick-names",JSON.stringify(next));}catch{}
+      return next;
+    });
+  },[]);
+  const setPrefs = useCallback((v)=>{
+    setPrefsRaw(prev=>{
+      const next = typeof v==="function"?v(prev):v;
+      try{localStorage.setItem("shuffle-pick-prefs",JSON.stringify(next));}catch{}
+      return next;
+    });
+  },[]);
+
+  // Handle remove after pick
+  useEffect(()=>{
+    if(selected&&prefs.removeAfterPick){
+      setNames(p=>{const i=p.findIndex(n=>n.name===selected);return i>=0?p.filter((_,j)=>j!==i):p;});
+    }
+  },[selected,prefs.removeAfterPick]);
+
+  // Sidebar is always visible in the static layout
+  const ctx = {names,setNames,mode,setMode,spinning,setSpinning,selected,setSelected,prefs,setPrefs};
+
+  return (
+    <AppCtx.Provider value={ctx}>
+      <div className="h-screen flex flex-col overflow-hidden">
+        {/* ── Navbar ── */}
+        <header className="flex-shrink-0 border-b border-gray-200 dark:border-gray-800 bg-white/90 dark:bg-gray-900/90 backdrop-blur-md z-50">
+          {/* Top row: drawer toggle, logo, theme */}
+          <div className="px-4 py-2 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+
+              <div className="flex items-center gap-2">
+                <span className="text-xl">🎯</span>
+                <h1 className="text-lg font-bold bg-gradient-to-r from-indigo-600 to-purple-600 bg-clip-text text-transparent">Shuffle Pick</h1>
+              </div>
+            </div>
+              <ModeSelector/>
+            <ThemeToggle/>
+          </div>
+        </header>
+
+        {/* ── Body: drawer + arena ── */}
+        <div className="flex-1 flex overflow-hidden relative">
+          {/* Backdrop when drawer open on mobile */}
+          {/* Side panel (always visible) */}
+          <aside className="z-40 h-full flex-shrink-0 w-80 bg-white dark:bg-gray-900 border-r border-gray-200 dark:border-gray-800 overflow-y-auto">
+            <div className="p-4 space-y-4">
+              <section>
+                <h2 className="text-sm font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-3">Names</h2>
+                <NameInput/>
+                <div className="mt-4"><NameList/></div>
+              </section>
+              <section>
+                <h2 className="text-sm font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-3">Settings</h2>
+                <SettingsBar/>
+              </section>
+            </div>
+          </aside>
+
+          {/* Main game arena — fills all remaining space */}
+          <main className="flex-1 flex flex-col overflow-hidden min-w-0 h-full">
+            <div className="flex-shrink-0 px-4 pt-3"><ResultDisplay/></div>
+            <div className="flex-1 flex items-center justify-center p-4 h-full w-full">
+              <div className="w-full h-full flex items-center justify-center"><ShuffleArena/></div>
+            </div>
+          </main>
+        </div>
+      </div>
+    </AppCtx.Provider>
+  );
+}
+
+// ── Animations CSS ──
+const style = document.createElement("style");
+style.textContent = `
+@keyframes bounceIn { 0%{transform:scale(0);opacity:0} 50%{transform:scale(1.15)} 100%{transform:scale(1);opacity:1} }
+@keyframes fadeIn { 0%{opacity:0;transform:translateX(-10px)} 100%{opacity:1;transform:translateX(0)} }
+@keyframes shake { 0%,100%{transform:translateX(0)} 25%{transform:translateX(-5px) rotate(-2deg)} 75%{transform:translateX(5px) rotate(2deg)} }
+@keyframes rocketUp { 0%{transform:translateY(0);opacity:1} 100%{transform:translateY(-350px) scale(0.5);opacity:0} }
+@keyframes particleFly { 0%{transform:translate(0,0);opacity:1} 100%{transform:translate(var(--px),var(--py));opacity:0} }
+`;
+document.head.appendChild(style);
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+</body>
+</html>
