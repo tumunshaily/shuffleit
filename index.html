@@ -44,8 +44,8 @@ const MODES = [
   { id:"dice",  label:"Dice Roll", icon:"🎲", desc:"Animated dice roll" },
   { id:"slot",  label:"Slot Machine", icon:"🎰", desc:"Vegas-style reels" },
   { id:"simple",label:"Quick Pick", icon:"⚡", desc:"Fast random pick" },
-  { id:"magic8ball", label:"Magic 8-Ball", icon:"🎱", desc:"Shake the ball" },
-  { id:"rocket",label:"Rocket Launch", icon:"🚀", desc:"Countdown & blast off" }
+  { id:"rocket",label:"Rocket Launch", icon:"🚀", desc:"Countdown & blast off" },
+  { id:"horserace", label:"Horse Race", icon:"🐎", desc:"Race to the finish" }
 ];
 
 // ── Sound helpers ──
@@ -674,11 +674,101 @@ function RocketLaunch() {
   );
 }
 
+// ── HorseRace ──
+function HorseRace() {
+  const {names,setSpinning,setSelected,prefs} = useApp();
+  const [progress,setProgress] = useState([]);
+  const [racing,setRacing] = useState(false);
+  const [winner,setWinner] = useState(null);
+  const animRef = useRef(0);
+  const tickRef = useRef(0);
+
+  const race = () => {
+    if(racing||names.length<2) return;
+    const wIdx = Math.floor(Math.random()*names.length);
+    const initial = names.map(()=>0);
+    setProgress(initial);
+    setWinner(null); setRacing(true); setSpinning(true); setSelected(null);
+    if(prefs.soundEnabled) playWhoosh();
+
+    const FINISH = 100;
+    // Each horse gets a baseline speed; winner gets a slight boost so it lands first
+    const speeds = names.map((_,i)=> 0.25 + Math.random()*0.35 + (i===wIdx?0.15:0));
+    const local = [...initial];
+    tickRef.current = 0;
+
+    const step = () => {
+      tickRef.current++;
+      let done = false;
+      for(let i=0;i<local.length;i++){
+        if(local[i] >= FINISH) continue;
+        // Add jitter so horses jockey for position
+        const jitter = (Math.random()-0.4) * 0.8;
+        local[i] = Math.min(FINISH, local[i] + speeds[i] + jitter);
+      }
+      // Ensure winner crosses first: if anyone else is about to finish before winner, hold them back
+      const wPos = local[wIdx];
+      for(let i=0;i<local.length;i++){
+        if(i!==wIdx && local[i] >= FINISH && wPos < FINISH){
+          local[i] = FINISH - 1;
+        }
+      }
+      setProgress([...local]);
+      if(prefs.soundEnabled && tickRef.current%6===0) playTick();
+      if(local[wIdx] >= FINISH){
+        done = true;
+        local[wIdx] = FINISH;
+        setProgress([...local]);
+        setRacing(false); setSpinning(false);
+        setWinner(names[wIdx].name); setSelected(names[wIdx].name);
+        if(prefs.soundEnabled) playWin();
+      }
+      if(!done) animRef.current = requestAnimationFrame(step);
+    };
+    animRef.current = requestAnimationFrame(step);
+  };
+
+  useEffect(()=>()=>cancelAnimationFrame(animRef.current),[]);
+
+  const trackHeight = Math.max(60, Math.min(70, 420/Math.max(names.length,1)));
+
+  return (
+    <div className="flex flex-col items-center gap-4 w-full max-w-3xl">
+      <div className="w-full bg-gradient-to-b from-green-100 to-green-200 dark:from-green-900/40 dark:to-green-800/40 rounded-2xl p-4 shadow-xl border-2 border-green-300 dark:border-green-700">
+        <div className="space-y-2">
+          {names.map((e,i)=>{
+            const pct = progress[i] ?? 0;
+            const isW = winner && names[i].name === winner;
+            return (
+              <div key={e.id} className="relative bg-amber-50 dark:bg-amber-950/30 rounded-lg border border-amber-200 dark:border-amber-800 overflow-hidden" style={{height:trackHeight}}>
+                {/* Lane number + name */}
+                <div className="absolute left-2 top-1/2 -translate-y-1/2 text-xs font-bold text-gray-600 dark:text-gray-400 z-10 bg-white/70 dark:bg-gray-900/70 px-1.5 py-0.5 rounded">
+                  {i+1}. {e.name}
+                </div>
+                {/* Finish line */}
+                <div className="absolute right-1 top-0 bottom-0 w-2 z-10" style={{background:"repeating-linear-gradient(0deg,#000 0 6px,#fff 6px 12px)"}}/>
+                {/* Horse */}
+                <div className="absolute top-1/2 text-2xl transition-none" style={{left:`calc(${pct}% - 20px)`, transform:"translateY(-50%) scaleX(-1)", filter: isW?"drop-shadow(0 0 8px gold)":"none"}}>
+                  🐎
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      {winner && !racing && <div className="text-2xl font-bold text-indigo-600 dark:text-indigo-400">🏆 {winner} wins!</div>}
+      <button onClick={race} disabled={racing||names.length<2} className="px-8 py-3 rounded-2xl bg-gradient-to-r from-green-600 to-emerald-700 text-white font-bold text-lg shadow-lg hover:shadow-xl disabled:opacity-40 disabled:cursor-not-allowed transition-all hover:scale-105 active:scale-95">
+        {racing?"Racing...":"🐎 START RACE!"}
+      </button>
+    </div>
+  );
+}
+
 // ── ShuffleArena ──
 function ShuffleArena() {
   const {mode,names} = useApp();
   if(names.length<2) return <div className="flex items-center justify-center h-full text-center"><div><p className="text-5xl mb-4">🎯</p><p className="text-gray-500 dark:text-gray-400 text-lg">Add at least 2 names to get started!</p></div></div>;
-  const map = {wheel:<SpinningWheel/>,cards:<CardShuffle/>,dice:<DiceRoll/>,slot:<SlotMachine/>,simple:<RandomPicker/>,magic8ball:<Magic8Ball/>,rocket:<RocketLaunch/>};
+  const map = {wheel:<SpinningWheel/>,cards:<CardShuffle/>,dice:<DiceRoll/>,slot:<SlotMachine/>,simple:<RandomPicker/>,rocket:<RocketLaunch/>,horserace:<HorseRace/>};
   return <div className="flex items-center justify-center w-full">{map[mode]||<RandomPicker/>}</div>;
 }
 
